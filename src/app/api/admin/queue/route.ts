@@ -6,6 +6,7 @@ import {
   listQueue,
   listRejected,
   listRunLogs,
+  listSiteReleases,
   queueSize,
 } from "@/lib/store";
 
@@ -17,7 +18,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   try {
-    const [review, ready, posted, rejected, runs, readyCount, reviewCount, rate] =
+    const [review, ready, posted, rejected, runs, readyCount, reviewCount, rate, site] =
       await Promise.all([
         listQueue("review", 50),
         listQueue("ready", 20),
@@ -27,6 +28,7 @@ export async function GET(request: NextRequest) {
         queueSize("ready"),
         queueSize("review"),
         getRateStatus(),
+        listSiteReleases().catch(() => []),
       ]);
     return NextResponse.json({
       review,
@@ -36,6 +38,7 @@ export async function GET(request: NextRequest) {
       runs,
       counts: { ready: readyCount, review: reviewCount },
       rate,
+      site,
     });
   } catch (e) {
     return NextResponse.json(

@@ -42,6 +42,7 @@ const K = {
   postItem: (guid: string) => `v2:post:${guid}`,
   rejectedItem: (guid: string) => `v2:rejected-item:${guid}`,
   igUpload: (guid: string) => `v2:ig-upload:${guid}`,
+  siteReleases: "v2:site:releases",
 };
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -752,4 +753,67 @@ export async function rememberPostedProduct(
     Date.now() - PRODUCT_MEMORY_DAYS * DAY
   );
   await pipe.exec();
+}
+
+
+// ===== サイト（新作アイス情報ページ）への掲載 =====
+
+/**
+ * conveniice.com の「新作アイス情報」ページに出す1件分。
+ *
+ * 承認画面で「サイト」を選んで承認したものだけがここに入る（人の目を通したものだけ）。
+ * 見出しは公開ページにそのまま出るので、メーカー・商品名・発売日は承認時に人が確認した値を保存する。
+ *
+ * 1つの HASH（guid → JSON）にまとめて持つ。
+ * 公開エンドポイントは HGETALL の1コマンドだけで全件を読めるので、
+ * ページの表示回数が増えても Upstash のコマンド数がほとんど増えない
+ * （さらに手前で Vercel の CDN キャッシュが受ける）。
+ */
+export interface SiteRelease {
+  guid: string;
+  maker: string;
+  productName: string;
+  /** YYYY-MM-DD。不明なら空文字 */
+  releaseDate: string;
+  /** 詳細リンク（プレスリリース） */
+  link: string;
+  imageUrl?: string;
+  addedAt: string;
+}
+
+/** 掲載は最大この件数まで。古い発売日のものから外す（ページが際限なく伸びないように） */
+const SITE_RELEASES_MAX = 120;
+
+export async function addSiteRelease(entry: SiteRelease): Promise<void> {
+  await redis.hset(K.siteReleases, { [entry.guid]: JSON.stringify(entry) });
+  // 上限を超えたら古いものを外す。件数確認は HLEN の1コマンドで済ませる
+  const count = await redis.hlen(K.siteReleases);
+  if (count > SITE_RELEASES_MAX) {
+    const all = await listSiteReleases();
+    const drop = all.slice(SITE_RELEASES_MAX).map((r) => r.guid);
+    if (drop.length) await redis.hdel(K.siteReleases, ...drop);
+  }
+}
+
+export async function removeSiteRelease(guid: string): Promise<boolean> {
+  const n = await redis.hdel(K.siteReleases, guid);
+  return n > 0;
+}
+
+/** 発売日の新しい順（発売日なしは掲載日で並べて最後に） */
+export async function listSiteReleases(): Promise<SiteRelease[]> {
+  const raw = (await redis.hgetall(K.siteReleases)) as Record<string, unknown> | null;
+  if (!raw) return [];
+  const out = Object.values(raw)
+    .map((v) => parse<SiteRelease>(v))
+    .filter((r): r is SiteRelease => !!r && !!r.guid);
+  out.sort((a, b) => {
+    if (a.releaseDate && b.releaseDate && a.releaseDate !== b.releaseDate) {
+      return a.releaseDate < b.releaseDate ? 1 : -1;
+    }
+    if (a.releaseDate && !b.releaseDate) return -1;
+    if (!a.releaseDate && b.releaseDate) return 1;
+    return a.addedAt < b.addedAt ? 1 : -1;
+  });
+  return out;
 }

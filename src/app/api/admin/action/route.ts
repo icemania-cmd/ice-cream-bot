@@ -18,6 +18,8 @@ import {
   setIgUpload,
   rememberPostedProduct,
   releaseClaim,
+  addSiteRelease,
+  removeSiteRelease,
   type QueueName,
 } from "@/lib/store";
 
@@ -46,6 +48,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "guid と action は必須です" },
         { status: 400 }
+      );
+    }
+
+    // サイト（新作アイス情報ページ）から外す。投稿そのものには触らない。
+    if (action === "site_remove") {
+      const ok = await removeSiteRelease(guid);
+      return NextResponse.json(
+        ok
+          ? { ok: true, action: "サイトから外しました" }
+          : { error: "サイトに載っていませんでした" },
+        { status: ok ? 200 : 404 }
       );
     }
 
@@ -182,6 +195,33 @@ export async function POST(request: NextRequest) {
           : "x";
     const wantX = target === "x" || target === "both";
     const wantIg = target === "ig" || target === "both";
+
+    // ---- サイト（新作アイス情報ページ）----
+    // X / Instagram と並ぶ「投稿先」の1つ。承認時に人が選んだときだけ載せる。
+    // 見出しは公開ページにそのまま出るので、カードで確認・修正した値を受け取る。
+    let siteInput: { maker: string; productName: string; releaseDate: string } | null = null;
+    if (body.site && typeof body.site === "object") {
+      const clip = (v: unknown) =>
+        (typeof v === "string" ? v : "").replace(/\s+/g, " ").trim().slice(0, 100);
+      const maker = clip(body.site.maker);
+      const productName = clip(body.site.productName);
+      const releaseDate = clip(body.site.releaseDate);
+      if (!maker || !productName) {
+        await releaseClaim(guid);
+        return NextResponse.json(
+          { error: "サイト: メーカーと商品名を入れてください" },
+          { status: 400 }
+        );
+      }
+      if (releaseDate && !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)) {
+        await releaseClaim(guid);
+        return NextResponse.json(
+          { error: "サイト: 発売日は 2026-12-24 の形で入れてください（不明なら空欄）" },
+          { status: 400 }
+        );
+      }
+      siteInput = { maker, productName, releaseDate };
+    }
 
     const candidates = [item.imageUrl, ...(item.images || [])].filter(
       Boolean
@@ -388,11 +428,37 @@ export async function POST(request: NextRequest) {
     });
     // 1日の投稿数は X の枠なので、X に出したときだけ数える
     if (wantX) await recordPost();
+
+    // サイトへの掲載。X/IG はもう出ているので、ここで失敗しても投稿は巻き戻さない
+    let siteNote = "";
+    if (siteInput) {
+      try {
+        await addSiteRelease({
+          guid,
+          maker: siteInput.maker,
+          productName: siteInput.productName,
+          releaseDate: siteInput.releaseDate,
+          link: item.link,
+          imageUrl:
+            (xImageMode === "pick" ? xPickUrl : undefined) ||
+            (igImageMode === "pick" ? igPickUrl : undefined) ||
+            item.imageUrl,
+          addedAt: new Date().toISOString(),
+        });
+        siteNote = "サイトに掲載";
+      } catch (e) {
+        siteNote = `サイト掲載失敗(${e instanceof Error ? e.message : String(e)})`;
+        console.error("[site] add failed:", e);
+      }
+    }
+
     await dequeue(queue, guid);
 
     return NextResponse.json({
       ok: true,
-      action: [xNote, igNote].filter((n) => n && n !== "IGなし").join(" / ") || "投稿しました",
+      action:
+        [xNote, igNote, siteNote].filter((n) => n && n !== "IGなし").join(" / ") ||
+        "投稿しました",
       tweetId,
       imageNote,
       igNote,

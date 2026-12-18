@@ -33,6 +33,20 @@ interface PostedSummary {
   ig?: string;
 }
 
+/** サイト（新作アイス情報ページ）に載せる内容。承認カードで確認・修正した値 */
+interface SiteInput {
+  maker: string;
+  productName: string;
+  releaseDate: string;
+}
+
+interface SiteRelease extends SiteInput {
+  guid: string;
+  link: string;
+  imageUrl?: string;
+  addedAt: string;
+}
+
 interface RunLog {
   at: string;
   mode: string;
@@ -64,6 +78,7 @@ interface QueueData {
   runs: RunLog[];
   counts: { ready: number; review: number };
   rate: RateStatus;
+  site?: SiteRelease[];
 }
 
 /** X の文字数カウント近似（全角2・半角1） */
@@ -131,7 +146,7 @@ export default function AdminPage() {
   const [authed, setAuthed] = useState(false);
   const [data, setData] = useState<QueueData | null>(null);
   const [tab, setTab] = useState<
-    "review" | "ready" | "posted" | "rejected" | "runs"
+    "review" | "ready" | "posted" | "site" | "rejected" | "runs"
   >(
     "review"
   );
@@ -471,18 +486,21 @@ export default function AdminPage() {
     xImageMode?: string,
     xImagePickUrl?: string,
     xImageUploadData?: string,
+    site?: SiteInput,
     confirmDuplicate = false,
     confirmUnverified = false
   ) {
+    const baseDest =
+      target === "ig" ? "Instagram" : target === "both" ? "XとInstagram" : "X";
+    const dest = site ? `${baseDest}とサイト` : baseDest;
     // 却下はカード側で理由を選ばせているので、ここでの確認は挟まない
     if (!confirmDuplicate && !confirmUnverified && action === "approve") {
-      const dest =
-        target === "ig" ? "Instagram" : target === "both" ? "XとInstagram" : "X";
-      if (!confirm(`このまま${dest}へ投稿します:\n\n${text}`)) return;
+      const siteLine = site
+        ? `\n\n【サイトに載せる見出し】\n${siteHeading(site)}`
+        : "";
+      if (!confirm(`このまま${dest}へ投稿します:\n\n${text}${siteLine}`)) return;
     }
 
-    const dest =
-      target === "ig" ? "Instagram" : target === "both" ? "XとInstagram" : "X";
     setLoading(true);
     setBusyGuid(item.guid);
     setMessage("");
@@ -513,6 +531,7 @@ export default function AdminPage() {
           xImageMode,
           xImagePickUrl,
           xImageUploadData,
+          site,
           confirmDuplicate,
           confirmUnverified,
         }),
@@ -525,7 +544,7 @@ export default function AdminPage() {
         setLoading(false);
         setToast(null);
         if (confirm(json.error)) {
-          await act(item, queue, action, text, reason, memo, target, imageMode, imagePickUrl, imageUploadData, xImageMode, xImagePickUrl, xImageUploadData, confirmDuplicate, true);
+          await act(item, queue, action, text, reason, memo, target, imageMode, imagePickUrl, imageUploadData, xImageMode, xImagePickUrl, xImageUploadData, site, confirmDuplicate, true);
         } else {
           setToast({ kind: "error", text: "投稿を取りやめました。原文を確認してから文面を直してください" });
         }
@@ -537,7 +556,7 @@ export default function AdminPage() {
         setLoading(false);
         setToast(null);
         if (confirm(json.error)) {
-          await act(item, queue, action, text, reason, memo, target, imageMode, imagePickUrl, imageUploadData, xImageMode, xImagePickUrl, xImageUploadData, true, confirmUnverified);
+          await act(item, queue, action, text, reason, memo, target, imageMode, imagePickUrl, imageUploadData, xImageMode, xImagePickUrl, xImageUploadData, site, true, confirmUnverified);
         } else {
           setToast({ kind: "error", text: "投稿を取りやめました" });
         }
@@ -681,6 +700,27 @@ export default function AdminPage() {
     }
   }
 
+  /** サイト（新作アイス情報ページ）から外す。投稿そのものには触らない */
+  async function removeFromSite(r: SiteRelease) {
+    if (!confirm(`サイトから外します:\n\n${siteHeading(r)}`)) return;
+    setLoading(true);
+    setMessage("");
+    try {
+      const res = await fetch("/api/admin/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-secret": secret },
+        body: JSON.stringify({ guid: r.guid, action: "site_remove" }),
+      });
+      const json = await res.json();
+      setMessage(res.ok ? `✅ ${json.action}` : `❌ ${json.error}`);
+      await load(secret);
+    } catch (e) {
+      setMessage(`❌ ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   /** IG診断：手動取得欄のURLで、IGコンテナ作成だけ試して生の結果を表示（投稿はしない）。 */
   async function igSelftest() {
     const url = manualUrl.trim();
@@ -758,6 +798,7 @@ export default function AdminPage() {
     { key: "review", label: "承認待ち", count: data?.review.length ?? 0 },
     { key: "ready", label: "投稿待ち", count: data?.ready.length ?? 0 },
     { key: "posted", label: "投稿済み", count: data?.posted.length ?? 0 },
+    { key: "site", label: "サイト掲載中", count: data?.site?.length ?? 0 },
     { key: "rejected", label: "却下", count: data?.rejected?.length ?? 0 },
     { key: "runs", label: "実行ログ", count: data?.runs.length ?? 0 },
   ];
@@ -1177,6 +1218,53 @@ export default function AdminPage() {
           <Empty text="まだ投稿はありません。" />
         ))}
 
+      {tab === "site" &&
+        (data?.site?.length ? (
+          <>
+            <div style={{ fontSize: 12.5, color: C.sub, margin: "0 0 10px", lineHeight: 1.6 }}>
+              新作アイス情報ページに出している一覧です（発売日の新しい順）。
+              サイトへの反映は最大15分ほど遅れます。
+            </div>
+            {data.site.map((r) => (
+              <div key={r.guid} style={{ ...cardStyle, display: "flex", gap: 12, alignItems: "flex-start" }}>
+                {r.imageUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={r.imageUrl} alt=""
+                    style={{ width: 72, height: 72, objectFit: "cover", borderRadius: 8, flexShrink: 0 }}
+                  />
+                )}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700 }}>{siteHeading(r)}</div>
+                  <a href={r.link} target="_blank" rel="noreferrer"
+                    style={{ color: C.accent, fontSize: 12.5, wordBreak: "break-all" }}>
+                    {r.link}
+                  </a>
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      onClick={() => void removeFromSite(r)}
+                      disabled={loading}
+                      style={{
+                        padding: "8px 14px",
+                        minHeight: 40,
+                        borderRadius: 8,
+                        border: `1px solid ${C.border}`,
+                        background: "transparent",
+                        color: C.danger,
+                        cursor: "pointer",
+                        fontSize: 13,
+                      }}
+                    >
+                      サイトから外す
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </>
+        ) : (
+          <Empty text="サイトに載せている項目はまだありません。承認カードの「サイト」を選んで承認すると、ここに入ります。" />
+        ))}
+
       {tab === "rejected" &&
         (data?.rejected?.length ? (
           data.rejected.map((item) => (
@@ -1382,7 +1470,8 @@ function ReviewCard({
     imageUploadData?: string,
     xImageMode?: string,
     xImagePickUrl?: string,
-    xImageUploadData?: string
+    xImageUploadData?: string,
+    site?: SiteInput
   ) => void;
   onSplit: (item: QueuedItem, queue: "review" | "ready") => void;
   busy: boolean;
@@ -1395,6 +1484,14 @@ function ReviewCard({
   const [memo, setMemo] = useState("");
   // 投稿先。既定は X のみ（これまでの挙動と同じ）
   const [postTarget, setPostTarget] = useState<"x" | "ig" | "both">("x");
+  // サイト（新作アイス情報ページ）にも載せるか。既定は載せない（これまでの挙動と同じ）
+  const [toSite, setToSite] = useState(false);
+  const [siteMaker, setSiteMaker] = useState(item.maker || "");
+  const [siteProduct, setSiteProduct] = useState(item.productName || "");
+  const [siteDate, setSiteDate] = useState(
+    /^\d{4}-\d{2}-\d{2}$/.test(item.releaseDate || "") ? item.releaseDate : ""
+  );
+  const siteMissing = toSite && (!siteMaker.trim() || !siteProduct.trim());
   // 投稿画像。X と IG で同じ画像を使う。既定はプレス画像（これまでの X の挙動と同じ）
   const igCandidates = Array.from(
     new Set([item.imageUrl, ...(item.images || [])].filter(Boolean))
@@ -1551,7 +1648,38 @@ function ReviewCard({
           <button onClick={() => setPostTarget("both")} style={igModeBtn(postTarget === "both")}>
             両方
           </button>
+          <button
+            onClick={() => setToSite((v) => !v)}
+            style={igModeBtn(toSite)}
+            title="新作アイス情報ページ（conveniice.com）にも載せます"
+          >
+            {toSite ? "✓ サイトにも載せる" : "＋ サイトにも載せる"}
+          </button>
         </div>
+
+        {toSite && (
+          <div style={{ marginTop: 12, padding: "10px 12px", background: C.bg, borderRadius: 8 }}>
+            <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.6 }}>
+              新作アイス情報ページの見出しになります。確認して、違っていたら直してください。
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "8px 10px", marginTop: 10, alignItems: "center" }}>
+              <label style={{ fontSize: 12.5, color: C.sub }}>メーカー</label>
+              <input value={siteMaker} onChange={(e) => setSiteMaker(e.target.value)} style={siteInputStyle()} />
+              <label style={{ fontSize: 12.5, color: C.sub }}>商品名</label>
+              <input value={siteProduct} onChange={(e) => setSiteProduct(e.target.value)} style={siteInputStyle()} />
+              <label style={{ fontSize: 12.5, color: C.sub }}>発売日</label>
+              <input type="date" value={siteDate} onChange={(e) => setSiteDate(e.target.value)} style={siteInputStyle()} />
+            </div>
+            <div style={{ fontSize: 13, marginTop: 10 }}>
+              表示：{siteHeading({ maker: siteMaker, productName: siteProduct, releaseDate: siteDate })}
+            </div>
+            {siteMissing && (
+              <div style={{ fontSize: 12.5, color: C.danger, marginTop: 6 }}>
+                ⚠ メーカーと商品名を入れてください
+              </div>
+            )}
+          </div>
+        )}
 
         <div style={{ fontSize: 12, color: C.sub, marginTop: 14, lineHeight: 1.6 }}>
           X と Instagram で別々の画像を選べます。既定はプレス画像。
@@ -1707,13 +1835,17 @@ function ReviewCard({
               igMode === "upload" ? igData : undefined,
               xImgMode,
               xImgMode === "pick" ? xImgPick : undefined,
-              xImgMode === "upload" ? xImgData : undefined
+              xImgMode === "upload" ? xImgData : undefined,
+              toSite
+                ? { maker: siteMaker.trim(), productName: siteProduct.trim(), releaseDate: siteDate }
+                : undefined
             )
           }
           disabled={
             busy ||
             over ||
             igNeedsImage ||
+            siteMissing ||
             (igMode === "upload" && !igData) ||
             (igMode === "pick" && !igPick)
           }
@@ -1732,10 +1864,10 @@ function ReviewCard({
           {posting
             ? "投稿しています…"
             : postTarget === "x"
-              ? "承認してXへ投稿"
+              ? `承認してX${toSite ? "・サイト" : ""}へ投稿`
               : postTarget === "ig"
-                ? "承認してInstagramへ投稿"
-                : "承認してX・Instagramへ投稿"}
+                ? `承認してInstagram${toSite ? "・サイト" : ""}へ投稿`
+                : `承認してX・Instagram${toSite ? "・サイト" : ""}へ投稿`}
         </button>
         <button
           onClick={() => setRejecting((v) => !v)}
@@ -1831,4 +1963,28 @@ function ReviewCard({
       )}
     </div>
   );
+}
+
+/**
+ * 新作アイス情報ページの見出しと同じ形。
+ * 例：ロッテ『クーリッシュ もぎたて巨峰』（9月21日発売）
+ */
+function siteHeading(r: SiteInput): string {
+  const m = r.releaseDate.match(/^\d{4}-(\d{2})-(\d{2})$/);
+  const date = m ? `（${Number(m[1])}月${Number(m[2])}日発売）` : "";
+  return `${r.maker.trim()}『${r.productName.trim()}』${date}`;
+}
+
+function siteInputStyle(): React.CSSProperties {
+  return {
+    width: "100%",
+    padding: "8px 10px",
+    minHeight: 38,
+    borderRadius: 8,
+    border: `1px solid ${C.border}`,
+    background: C.card,
+    color: "#e8eaed",
+    fontSize: 14,
+    boxSizing: "border-box",
+  };
 }

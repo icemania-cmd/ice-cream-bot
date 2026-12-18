@@ -82,6 +82,13 @@ press は /api/ig/image で最適化。IGの失敗はX投稿を巻き戻さな�
   出力は幅≤1080・JPEG q85・EXIF向き補正・cover位置=attention。公開URLは PUBLIC_BASE_URL か VERCEL_PROJECT_PRODUCTION_URL。
   依存に sharp を追加。
 
+## 新作アイス情報ページへの掲載（2026-12-18 追加）
+
+承認カードの「＋ サイトにも載せる」で、conveniice.com の新作アイス情報ページに出す。
+保存先は Redis `v2:site:releases`（HASH）。公開読み取り口は `/api/public/releases`（CDNキャッシュ15分）。
+**この口にキャッシュを外す変更をしないこと**（ページ表示ごとに関数と Upstash が動いて費用が増える）。
+詳細とサイト側の組み込み例は `docs/site-new-releases.md`。
+
 ## 次にやること
 
 ### ① 溜まった投稿待ちを確認する

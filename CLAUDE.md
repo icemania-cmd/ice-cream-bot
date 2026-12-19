@@ -82,12 +82,27 @@ press は /api/ig/image で最適化。IGの失敗はX投稿を巻き戻さな�
   出力は幅≤1080・JPEG q85・EXIF向き補正・cover位置=attention。公開URLは PUBLIC_BASE_URL か VERCEL_PROJECT_PRODUCTION_URL。
   依存に sharp を追加。
 
-## 新作アイス情報ページへの掲載（2026-12-18 追加）
+## サイト（conveniice.com）への掲載（2026-12-19 更新）
 
-承認カードの「＋ サイトにも載せる」で、conveniice.com の新作アイス情報ページに出す。
-保存先は Redis `v2:site:releases`（HASH）。公開読み取り口は `/api/public/releases`（CDNキャッシュ15分）。
-**この口にキャッシュを外す変更をしないこと**（ページ表示ごとに関数と Upstash が動いて費用が増える）。
-詳細とサイト側の組み込み例は `docs/site-new-releases.md`。
+承認カードの「＋ サイトにも載せる」／投稿先「SNSに投稿しない（サイトのみ）」で、
+conveniice.com の **「新作アイス 発売情報」コーナー（/new-icecream/）に1商品1記事を作って公開**する。
+
+- 流れ：カードで「サイト用の記事を作る」→ `POST /api/admin/site-draft` が Claude で原文から
+  記事（`lib/site-article.ts` の `SiteDraft`）を作る → 人が確認・修正 → 承認 →
+  `/api/admin/action` が `lib/emdash.ts` の `publishRelease()` で画像をサイトのメディアに保存し、
+  コレクション `releases` に記事を作成して公開する
+- 文面は配信元の転載ではなく書き直し。「PR TIMES」「プレスリリース」等の語は検査で弾く
+  （`blockingSiteDraft`）。原文に無い数字は `checkSiteDraft` が拾い、承認時に確認を出す
+- 必要な env：`EMDASH_SITE_URL`（https://www.conveniice.com）、`EMDASH_API_TOKEN`
+  （サイト管理画面 → 設定 → APIトークン。スコープ content:write + media:write）。
+  **Sensitive 指定はしない**。未設定なら旧方式（下記）に落ちる
+- X/IG の投稿が成功したあとに作る。サイト側の失敗で投稿は巻き戻さない。
+  「サイトのみ」のときはサイト側の失敗がそのまま失敗（投稿権を返す）
+- 記事の修正・取り下げは **サイトの管理画面（新作アイス情報）で行う**。
+  管理画面の「サイト掲載中」タブの「サイトから外す」は bot 側の記録を消すだけで、
+  サイトの記事は消えない
+- 旧方式（2026-12-18）：Redis `v2:site:releases` に保存し `/api/public/releases` で配る仕組み。
+  EmDash 未設定時の保険として残してある。公開口のキャッシュは外さないこと
 
 ## 次にやること
 

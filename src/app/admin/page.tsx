@@ -38,7 +38,27 @@ interface SiteInput {
   maker: string;
   productName: string;
   releaseDate: string;
+  /** サイト（conveniice.com）に作る記事の下書き。承認画面で確認・修正したもの */
+  draft?: SiteDraft;
 }
+
+/** サイトの「新作アイス情報」に載せる記事。サーバー側（lib/site-article.ts）と同じ形 */
+interface SiteDraft {
+  maker: string;
+  productName: string;
+  releaseDate: string;
+  releaseDateText: string;
+  kind: string;
+  priceTax: string;
+  priceNote: string;
+  capacity: string;
+  iceType: string;
+  salesArea: string;
+  salesChannel: string;
+  body: string;
+}
+const SITE_KINDS = ["新商品", "期間限定", "再販・復刻", "リニューアル", "その他"];
+const SITE_ICE_TYPES = ["アイスクリーム", "アイスミルク", "ラクトアイス", "氷菓", "その他", "不明"];
 
 interface SiteRelease extends SiteInput {
   guid: string;
@@ -491,14 +511,15 @@ export default function AdminPage() {
     confirmUnverified = false
   ) {
     const baseDest =
-      target === "ig" ? "Instagram" : target === "both" ? "XとInstagram" : "X";
-    const dest = site ? `${baseDest}とサイト` : baseDest;
+      target === "ig" ? "Instagram" : target === "both" ? "XとInstagram" : target === "none" ? "" : "X";
+    const dest = site ? (baseDest ? `${baseDest}とサイト` : "サイト（新作アイス情報）") : baseDest;
     // 却下はカード側で理由を選ばせているので、ここでの確認は挟まない
     if (!confirmDuplicate && !confirmUnverified && action === "approve") {
       const siteLine = site
         ? `\n\n【サイトに載せる見出し】\n${siteHeading(site)}`
         : "";
-      if (!confirm(`このまま${dest}へ投稿します:\n\n${text}${siteLine}`)) return;
+      const body = target === "none" ? siteLine.trim() : `${text}${siteLine}`;
+      if (!confirm(`このまま${dest}へ${target === "none" ? "掲載" : "投稿"}します:\n\n${body}`)) return;
     }
 
     setLoading(true);
@@ -1483,7 +1504,7 @@ function ReviewCard({
   const [rejecting, setRejecting] = useState(false);
   const [memo, setMemo] = useState("");
   // 投稿先。既定は X のみ（これまでの挙動と同じ）
-  const [postTarget, setPostTarget] = useState<"x" | "ig" | "both">("x");
+  const [postTarget, setPostTarget] = useState<"x" | "ig" | "both" | "none">("x");
   // サイト（新作アイス情報ページ）にも載せるか。既定は載せない（これまでの挙動と同じ）
   const [toSite, setToSite] = useState(false);
   const [siteMaker, setSiteMaker] = useState(item.maker || "");
@@ -1492,6 +1513,43 @@ function ReviewCard({
     /^\d{4}-\d{2}-\d{2}$/.test(item.releaseDate || "") ? item.releaseDate : ""
   );
   const siteMissing = toSite && (!siteMaker.trim() || !siteProduct.trim());
+  // サイト用の記事（下書き）。「記事を作る」で Claude が原文から作り、ここで直してから送る
+  const [siteDraft, setSiteDraft] = useState<SiteDraft | null>(null);
+  const [siteDraftBusy, setSiteDraftBusy] = useState(false);
+  const [siteDraftErr, setSiteDraftErr] = useState("");
+  const [siteUnverified, setSiteUnverified] = useState<string[]>([]);
+  const [siteConfigured, setSiteConfigured] = useState<boolean | null>(null);
+  const siteBodyLen = (siteDraft?.body || "").replace(/\s/g, "").length;
+  const siteDraftBad =
+    toSite && !!siteDraft && (siteBodyLen < 120 || siteBodyLen > 900 || !siteDraft.maker.trim() || !siteDraft.productName.trim());
+  // サイトに載せるなら記事が必要（記事なしの旧方式は、EmDash未設定の保険としてサーバー側に残してある）
+  const siteNeedsDraft = toSite && !siteDraft;
+  async function makeSiteDraft() {
+    setSiteDraftBusy(true);
+    setSiteDraftErr("");
+    try {
+      const key = localStorage.getItem("icebot_admin_secret") || "";
+      const res = await fetch("/api/admin/site-draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-secret": key },
+        body: JSON.stringify({ guid: item.guid, queue }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "記事を作れませんでした");
+      setSiteDraft(json.draft);
+      setSiteUnverified(json.unverified || []);
+      setSiteConfigured(json.siteConfigured !== false);
+      if (json.draft?.maker) setSiteMaker(json.draft.maker);
+      if (json.draft?.productName) setSiteProduct(json.draft.productName);
+      if (json.draft?.releaseDate) setSiteDate(json.draft.releaseDate);
+    } catch (e) {
+      setSiteDraftErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSiteDraftBusy(false);
+    }
+  }
+  const setDraftField = (k: keyof SiteDraft, v: string) =>
+    setSiteDraft((d) => (d ? { ...d, [k]: v } : d));
   // 投稿画像。X と IG で同じ画像を使う。既定はプレス画像（これまでの X の挙動と同じ）
   const igCandidates = Array.from(
     new Set([item.imageUrl, ...(item.images || [])].filter(Boolean))
@@ -1514,6 +1572,7 @@ function ReviewCard({
   // IG は画像なしでは投稿できない
   const igNeedsImage =
     postTarget !== "x" &&
+    postTarget !== "none" &&
     (igMode === "none" ||
       (igMode === "pick" && !igPick) ||
       (igMode === "upload" && !igData));
@@ -1649,6 +1708,16 @@ function ReviewCard({
             両方
           </button>
           <button
+            onClick={() => {
+              setPostTarget("none");
+              setToSite(true);
+            }}
+            style={igModeBtn(postTarget === "none")}
+            title="XにもInstagramにも投稿せず、サイトの新作アイス情報にだけ載せます"
+          >
+            SNSに投稿しない（サイトのみ）
+          </button>
+          <button
             onClick={() => setToSite((v) => !v)}
             style={igModeBtn(toSite)}
             title="新作アイス情報ページ（conveniice.com）にも載せます"
@@ -1660,34 +1729,101 @@ function ReviewCard({
         {toSite && (
           <div style={{ marginTop: 12, padding: "10px 12px", background: C.bg, borderRadius: 8 }}>
             <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.6 }}>
-              新作アイス情報ページの見出しになります。確認して、違っていたら直してください。
+              conveniice.com の「新作アイス 発売情報」に、この商品のページを1本作ります。
+              原文から記事を作って、内容を確認・修正してから承認してください。
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "8px 10px", marginTop: 10, alignItems: "center" }}>
-              <label style={{ fontSize: 12.5, color: C.sub }}>メーカー</label>
-              <input value={siteMaker} onChange={(e) => setSiteMaker(e.target.value)} style={siteInputStyle()} />
-              <label style={{ fontSize: 12.5, color: C.sub }}>商品名</label>
-              <input value={siteProduct} onChange={(e) => setSiteProduct(e.target.value)} style={siteInputStyle()} />
-              <label style={{ fontSize: 12.5, color: C.sub }}>発売日</label>
-              <input type="date" value={siteDate} onChange={(e) => setSiteDate(e.target.value)} style={siteInputStyle()} />
-            </div>
-            <div style={{ fontSize: 13, marginTop: 10 }}>
-              表示：{siteHeading({ maker: siteMaker, productName: siteProduct, releaseDate: siteDate })}
-            </div>
-            {siteMissing && (
+            {!siteDraft && (
+              <div style={{ marginTop: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <button
+                  onClick={() => void makeSiteDraft()}
+                  disabled={siteDraftBusy || busy}
+                  style={{ ...igModeBtn(true), minHeight: 44, padding: "10px 16px" }}
+                >
+                  {siteDraftBusy ? "記事を作っています…（10〜20秒）" : "サイト用の記事を作る"}
+                </button>
+                {siteDraftErr && <span style={{ color: C.danger, fontSize: 12.5 }}>❌ {siteDraftErr}</span>}
+              </div>
+            )}
+            {siteDraft && (
+              <div style={{ marginTop: 10 }}>
+                {siteConfigured === false && (
+                  <div style={{ color: C.warn, fontSize: 12.5, marginBottom: 8 }}>
+                    ⚠ サイトへの接続（EMDASH_SITE_URL / EMDASH_API_TOKEN）が未設定です。承認しても記事は作られません
+                  </div>
+                )}
+                <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "8px 10px", alignItems: "center" }}>
+                  <label style={{ fontSize: 12.5, color: C.sub }}>メーカー</label>
+                  <input value={siteDraft.maker} onChange={(e) => { setDraftField("maker", e.target.value); setSiteMaker(e.target.value); }} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>商品名</label>
+                  <input value={siteDraft.productName} onChange={(e) => { setDraftField("productName", e.target.value); setSiteProduct(e.target.value); }} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>発売日</label>
+                  <input type="date" value={siteDraft.releaseDate} onChange={(e) => { setDraftField("releaseDate", e.target.value); setSiteDate(e.target.value); }} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>発売日の表記</label>
+                  <input value={siteDraft.releaseDateText} placeholder="空なら日付から（例：12月8日）。12月上旬／順次 など" onChange={(e) => setDraftField("releaseDateText", e.target.value)} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>区分</label>
+                  <select value={siteDraft.kind} onChange={(e) => setDraftField("kind", e.target.value)} style={siteInputStyle()}>
+                    {SITE_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+                  </select>
+                  <label style={{ fontSize: 12.5, color: C.sub }}>価格（税込・数字）</label>
+                  <input value={siteDraft.priceTax} inputMode="numeric" onChange={(e) => setDraftField("priceTax", e.target.value.replace(/[^\d]/g, ""))} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>価格の補足</label>
+                  <input value={siteDraft.priceNote} placeholder="オープン価格／税抜◯円 など" onChange={(e) => setDraftField("priceNote", e.target.value)} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>内容量</label>
+                  <input value={siteDraft.capacity} onChange={(e) => setDraftField("capacity", e.target.value)} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>種類別</label>
+                  <select value={siteDraft.iceType} onChange={(e) => setDraftField("iceType", e.target.value)} style={siteInputStyle()}>
+                    {SITE_ICE_TYPES.map((k) => <option key={k} value={k}>{k}</option>)}
+                  </select>
+                  <label style={{ fontSize: 12.5, color: C.sub }}>販売エリア</label>
+                  <input value={siteDraft.salesArea} onChange={(e) => setDraftField("salesArea", e.target.value)} style={siteInputStyle()} />
+                  <label style={{ fontSize: 12.5, color: C.sub }}>販売店</label>
+                  <input value={siteDraft.salesChannel} onChange={(e) => setDraftField("salesChannel", e.target.value)} style={siteInputStyle()} />
+                </div>
+                <div style={{ fontSize: 12.5, color: C.sub, marginTop: 10 }}>本文（300〜500字が目安。段落は空行で区切る）</div>
+                <textarea
+                  value={siteDraft.body}
+                  onChange={(e) => setDraftField("body", e.target.value)}
+                  rows={10}
+                  style={{ ...siteInputStyle(), marginTop: 4, lineHeight: 1.7, resize: "vertical" }}
+                />
+                <div style={{ fontSize: 12, color: siteBodyLen < 120 || siteBodyLen > 900 ? C.danger : C.sub, marginTop: 4 }}>
+                  {siteBodyLen} 字
+                </div>
+                {siteUnverified.length > 0 && (
+                  <div style={{ marginTop: 8 }}>
+                    {siteUnverified.map((u, i) => (
+                      <div key={i} style={{ color: C.warn, fontSize: 12.5 }}>⚠ {u}</div>
+                    ))}
+                    <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>原文と突き合わせて、違っていれば直してください。承認時にもう一度確認が出ます</div>
+                  </div>
+                )}
+                <div style={{ fontSize: 13, marginTop: 10 }}>
+                  見出し：{siteHeading({ maker: siteDraft.maker, productName: siteDraft.productName, releaseDate: siteDraft.releaseDate })}
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <button onClick={() => void makeSiteDraft()} disabled={siteDraftBusy || busy} style={igModeBtn(false)}>
+                    {siteDraftBusy ? "作り直しています…" : "記事を作り直す"}
+                  </button>
+                </div>
+              </div>
+            )}
+            {siteDraftBad && (
               <div style={{ fontSize: 12.5, color: C.danger, marginTop: 6 }}>
-                ⚠ メーカーと商品名を入れてください
+                ⚠ メーカー・商品名を入れ、本文を120〜900字にしてください
               </div>
             )}
           </div>
         )}
 
         <div style={{ fontSize: 12, color: C.sub, marginTop: 14, lineHeight: 1.6 }}>
-          X と Instagram で別々の画像を選べます。既定はプレス画像。
-          {postTarget !== "x" && " Instagram は画像が必須です。"}
+          {postTarget === "none"
+            ? "サイトの記事にはプレス画像（記事の主画像）を使います。"
+            : "X と Instagram で別々の画像を選べます。既定はプレス画像。"}
+          {postTarget !== "x" && postTarget !== "none" && " Instagram は画像が必須です。"}
         </div>
 
         {/* ---- X画像 ---- */}
-        {postTarget !== "ig" && (
+        {postTarget !== "ig" && postTarget !== "none" && (
           <>
             <div style={{ fontSize: 13, fontWeight: 700, marginTop: 14 }}>X画像</div>
             <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
@@ -1837,15 +1973,18 @@ function ReviewCard({
               xImgMode === "pick" ? xImgPick : undefined,
               xImgMode === "upload" ? xImgData : undefined,
               toSite
-                ? { maker: siteMaker.trim(), productName: siteProduct.trim(), releaseDate: siteDate }
+                ? { maker: siteMaker.trim(), productName: siteProduct.trim(), releaseDate: siteDate, draft: siteDraft ?? undefined }
                 : undefined
             )
           }
           disabled={
             busy ||
-            over ||
+            (over && postTarget !== "none") ||
             igNeedsImage ||
             siteMissing ||
+            siteNeedsDraft ||
+            siteDraftBad ||
+            (postTarget === "none" && !toSite) ||
             (igMode === "upload" && !igData) ||
             (igMode === "pick" && !igPick)
           }
@@ -1855,15 +1994,17 @@ function ReviewCard({
             minHeight: 48,
             borderRadius: 8,
             border: "none",
-            background: over ? "#3a3f4b" : C.ok,
+            background: over && postTarget !== "none" ? "#3a3f4b" : C.ok,
             color: "#0f1115",
             fontWeight: 700,
-            cursor: over ? "not-allowed" : "pointer",
+            cursor: over && postTarget !== "none" ? "not-allowed" : "pointer",
           }}
         >
           {posting
             ? "投稿しています…"
-            : postTarget === "x"
+            : postTarget === "none"
+              ? "承認してサイトに掲載"
+              : postTarget === "x"
               ? `承認してX${toSite ? "・サイト" : ""}へ投稿`
               : postTarget === "ig"
                 ? `承認してInstagram${toSite ? "・サイト" : ""}へ投稿`

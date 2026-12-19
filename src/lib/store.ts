@@ -128,7 +128,7 @@ export async function markPosted(
     tweetId?: string;
     imageUrl?: string;
     releaseDate?: string;
-    route: "auto" | "approved";
+    route: "auto" | "approved" | "site-only";
     /** IG同時投稿の結果。"posted" | "skipped" | "failed" */
     ig?: string;
   }

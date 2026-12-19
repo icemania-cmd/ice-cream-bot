@@ -22,6 +22,8 @@ import {
   removeSiteRelease,
   type QueueName,
 } from "@/lib/store";
+import { parseSiteDraft, blockingSiteDraft, checkSiteDraft, type SiteDraft } from "@/lib/site-article";
+import { isEmdashConfigured, publishRelease } from "@/lib/emdash";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -116,13 +118,17 @@ export async function POST(request: NextRequest) {
     // そのため古いコードが作った文面や、承認画面で書き換えた文面が
     // 事実照合を一度も通らずに X へ出ていた。
     // 出す文そのものを、投稿の直前にもう一度突き合わせる。
-    const finalCheck = verifyFinalText({
-      text,
-      sourceText: item.sourceExcerpt || "",
-      today: jstDateString(),
-      productName: item.productName || undefined,
-      siblings: item.siblings,
-    });
+    // SNS に出さない（サイトのみ）ときは投稿文の検査を飛ばす。サイト記事の検査は後段で別に行う
+    const snsTarget = body.target !== "none";
+    const finalCheck = snsTarget
+      ? verifyFinalText({
+          text,
+          sourceText: item.sourceExcerpt || "",
+          today: jstDateString(),
+          productName: item.productName || undefined,
+          siblings: item.siblings,
+        })
+      : { blocking: [] as string[], unverified: [] as string[] };
 
     if (finalCheck.blocking.length > 0) {
       return NextResponse.json(
@@ -187,8 +193,9 @@ export async function POST(request: NextRequest) {
     // 旧クライアント（igMode / igPickUrl / igUploadData）からの要求も受ける。
     const legacyIgMode: string =
       typeof body.igMode === "string" ? body.igMode : "none";
-    const target: "x" | "ig" | "both" =
-      body.target === "ig" || body.target === "both" || body.target === "x"
+    //   "none" = SNS には出さず、サイト（新作アイス情報）にだけ載せる
+    const target: "x" | "ig" | "both" | "none" =
+      body.target === "ig" || body.target === "both" || body.target === "x" || body.target === "none"
         ? body.target
         : ["press", "pick", "upload"].includes(legacyIgMode)
           ? "both"
@@ -196,31 +203,67 @@ export async function POST(request: NextRequest) {
     const wantX = target === "x" || target === "both";
     const wantIg = target === "ig" || target === "both";
 
-    // ---- サイト（新作アイス情報ページ）----
+    // ---- サイト（新作アイス情報）----
     // X / Instagram と並ぶ「投稿先」の1つ。承認時に人が選んだときだけ載せる。
-    // 見出しは公開ページにそのまま出るので、カードで確認・修正した値を受け取る。
+    // 新方式：site.draft（記事の下書き。承認画面で確認・修正済み）→ conveniice.com に1商品1記事を作って公開
+    // 旧方式：site = { maker, productName, releaseDate } → Redis に保存（サイト側が読む）。EmDash 未設定のときの保険
+    let siteDraft: SiteDraft | null = null;
     let siteInput: { maker: string; productName: string; releaseDate: string } | null = null;
     if (body.site && typeof body.site === "object") {
-      const clip = (v: unknown) =>
-        (typeof v === "string" ? v : "").replace(/\s+/g, " ").trim().slice(0, 100);
-      const maker = clip(body.site.maker);
-      const productName = clip(body.site.productName);
-      const releaseDate = clip(body.site.releaseDate);
-      if (!maker || !productName) {
-        await releaseClaim(guid);
-        return NextResponse.json(
-          { error: "サイト: メーカーと商品名を入れてください" },
-          { status: 400 }
-        );
+      const draft = body.site.draft ? parseSiteDraft(body.site.draft) : null;
+      if (draft) {
+        const blocking = blockingSiteDraft(draft);
+        if (blocking.length > 0) {
+          await releaseClaim(guid);
+          return NextResponse.json({ error: blocking.join(" / ") }, { status: 400 });
+        }
+        // 原文に無い数字は、人が「それでも出す」と言うまで出さない（X投稿文と同じ扱い）
+        const unverified = checkSiteDraft(draft, item.sourceExcerpt || "");
+        if (unverified.length > 0 && body.confirmUnverified !== true) {
+          await releaseClaim(guid);
+          return NextResponse.json(
+            {
+              needsFactConfirm: true,
+              unverified,
+              error:
+                "サイト記事に、原文で確認できない内容があります:\n\n" +
+                unverified.map((u) => `・${u}`).join("\n") +
+                "\n\n原文を確認しましたか？ このまま載せますか？",
+            },
+            { status: 409 }
+          );
+        }
+        siteDraft = draft;
+        siteInput = { maker: draft.maker, productName: draft.productName, releaseDate: draft.releaseDate };
+      } else {
+        const clip = (v: unknown) =>
+          (typeof v === "string" ? v : "").replace(/\s+/g, " ").trim().slice(0, 100);
+        const maker = clip(body.site.maker);
+        const productName = clip(body.site.productName);
+        const releaseDate = clip(body.site.releaseDate);
+        if (!maker || !productName) {
+          await releaseClaim(guid);
+          return NextResponse.json(
+            { error: "サイト: メーカーと商品名を入れてください" },
+            { status: 400 }
+          );
+        }
+        if (releaseDate && !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)) {
+          await releaseClaim(guid);
+          return NextResponse.json(
+            { error: "サイト: 発売日は 2026-12-24 の形で入れてください（不明なら空欄）" },
+            { status: 400 }
+          );
+        }
+        siteInput = { maker, productName, releaseDate };
       }
-      if (releaseDate && !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)) {
-        await releaseClaim(guid);
-        return NextResponse.json(
-          { error: "サイト: 発売日は 2026-12-24 の形で入れてください（不明なら空欄）" },
-          { status: 400 }
-        );
-      }
-      siteInput = { maker, productName, releaseDate };
+    }
+    if (target === "none" && !siteInput) {
+      await releaseClaim(guid);
+      return NextResponse.json(
+        { error: "投稿先が「サイトのみ」なのに、サイトに載せる内容がありません" },
+        { status: 400 }
+      );
     }
 
     const candidates = [item.imageUrl, ...(item.images || [])].filter(
@@ -385,10 +428,67 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // サイトへの掲載。X/IG はもう出ているので、ここで失敗しても投稿は巻き戻さない
+    let siteNote = "";
+    let siteUrl: string | undefined;
+    const siteImageUrl =
+      (xImageMode === "pick" ? xPickUrl : undefined) ||
+      (igImageMode === "pick" ? igPickUrl : undefined) ||
+      item.imageUrl;
+    if (siteDraft && isEmdashConfigured()) {
+      try {
+        const published = await publishRelease(siteDraft, {
+          guid,
+          imageUrl: siteImageUrl,
+          imageBuffer: xImageSource.data,
+        });
+        siteUrl = published.url;
+        siteNote = "サイトに掲載";
+        // 「サイト掲載中」タブに出すための記録（リンクはサイトの記事）
+        await addSiteRelease({
+          guid,
+          maker: siteDraft.maker,
+          productName: siteDraft.productName,
+          releaseDate: siteDraft.releaseDate,
+          link: published.url,
+          imageUrl: siteImageUrl,
+          addedAt: new Date().toISOString(),
+        }).catch(() => undefined);
+      } catch (e) {
+        siteNote = `サイト掲載失敗(${e instanceof Error ? e.message : String(e)})`;
+        console.error("[site] publish failed:", e);
+      }
+    } else if (siteInput) {
+      try {
+        await addSiteRelease({
+          guid,
+          maker: siteInput.maker,
+          productName: siteInput.productName,
+          releaseDate: siteInput.releaseDate,
+          link: item.link,
+          imageUrl: siteImageUrl,
+          addedAt: new Date().toISOString(),
+        });
+        siteNote = siteDraft ? "サイト掲載（EmDash未設定のため旧方式）" : "サイトに掲載";
+      } catch (e) {
+        siteNote = `サイト掲載失敗(${e instanceof Error ? e.message : String(e)})`;
+        console.error("[site] add failed:", e);
+      }
+    }
+    // サイトのみのとき、サイトに載らなかったらそれは失敗。投稿権を返して項目を残す
+    if (target === "none" && !siteNote.startsWith("サイト")) {
+      await releaseClaim(guid);
+      return NextResponse.json({ error: siteNote || "サイトに掲載できませんでした" }, { status: 502 });
+    }
+    if (target === "none" && siteNote.startsWith("サイト掲載失敗")) {
+      await releaseClaim(guid);
+      return NextResponse.json({ error: siteNote }, { status: 502 });
+    }
+
     // 承認前に文面を書き換えていたら、その差分を残す。
     // Claude の下書きと実際に世に出した文の差そのもので、
     // 文体を直すときの材料として一番あてになる。
-    if (text !== item.text) {
+    if (snsTarget && text !== item.text) {
       await recordFeedback({
         guid,
         kind: "edit",
@@ -410,7 +510,7 @@ export async function POST(request: NextRequest) {
     const isProductPost = item.topicType
       ? item.topicType === "new_product"
       : Boolean(item.productName);
-    if (isProductPost) {
+    if (isProductPost && snsTarget && text.trim()) {
       await rememberStyleSample(text).catch(() => undefined);
     }
 
@@ -423,34 +523,11 @@ export async function POST(request: NextRequest) {
       tweetId,
       imageUrl: xPickUrl || igPickUrl || item.imageUrl,
       releaseDate: item.releaseDate,
-      route: "approved",
+      route: target === "none" ? "site-only" : "approved",
       ig: igStatus,
     });
     // 1日の投稿数は X の枠なので、X に出したときだけ数える
     if (wantX) await recordPost();
-
-    // サイトへの掲載。X/IG はもう出ているので、ここで失敗しても投稿は巻き戻さない
-    let siteNote = "";
-    if (siteInput) {
-      try {
-        await addSiteRelease({
-          guid,
-          maker: siteInput.maker,
-          productName: siteInput.productName,
-          releaseDate: siteInput.releaseDate,
-          link: item.link,
-          imageUrl:
-            (xImageMode === "pick" ? xPickUrl : undefined) ||
-            (igImageMode === "pick" ? igPickUrl : undefined) ||
-            item.imageUrl,
-          addedAt: new Date().toISOString(),
-        });
-        siteNote = "サイトに掲載";
-      } catch (e) {
-        siteNote = `サイト掲載失敗(${e instanceof Error ? e.message : String(e)})`;
-        console.error("[site] add failed:", e);
-      }
-    }
 
     await dequeue(queue, guid);
 
@@ -462,6 +539,7 @@ export async function POST(request: NextRequest) {
       tweetId,
       imageNote,
       igNote,
+      siteUrl,
     });
   } catch (e) {
     return NextResponse.json(

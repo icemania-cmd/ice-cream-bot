@@ -84,13 +84,23 @@ export async function uploadImageBuffer(
   }
 }
 
-/** 本文（段落を空行で区切った文章）→ Markdown。EmDash の API は Markdown を本文に変換してくれる */
-function bodyToMarkdown(body: string): string {
+/**
+ * 本文（段落を空行で区切った文章）→ Portable Text（EmDash の本文の形式。ブロックの配列）。
+ * REST API は Markdown の文字列を受け付けない（400: expected array, received string）。
+ * Markdown を変換してくれるのは MCP / CLI 側だけなので、ここで配列にして送る。
+ */
+export function bodyToPortableText(body: string) {
   return body
     .split(/\n{2,}/)
     .map((p) => p.trim())
     .filter(Boolean)
-    .join("\n\n");
+    .map((text, i) => ({
+      _type: "block",
+      _key: `b${i}`,
+      style: "normal",
+      markDefs: [],
+      children: [{ _type: "span", _key: `s${i}`, text, marks: [] }],
+    }));
 }
 
 function slugFor(draft: SiteDraft): string {
@@ -133,10 +143,11 @@ export async function publishRelease(
       data: {
         title,
         featured_image: media ? { id: media.id } : null,
-        content: bodyToMarkdown(draft.body),
+        content: bodyToPortableText(draft.body),
         maker_name: draft.maker,
         product_name: draft.productName,
-        release_date: draft.releaseDate || "",
+        // 空文字は日付の形式検査（YYYY-MM-DD）で弾かれるので、不明なら null を送る
+        release_date: draft.releaseDate || null,
         release_date_text: draft.releaseDateText,
         price_tax: draft.priceTax,
         price_note: draft.priceNote,

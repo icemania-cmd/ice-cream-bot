@@ -101,6 +101,8 @@ conveniice.com の **「新作アイス 発売情報」コーナー（/new-icecr
 - 記事の修正・取り下げは **サイトの管理画面（新作アイス情報）で行う**。
   管理画面の「サイト掲載中」タブの「サイトから外す」は bot 側の記録を消すだけで、
   サイトの記事は消えない
+- 本文は Portable Text（ブロックの配列）にして送る。REST API は Markdown の文字列を受け付けず
+  400（`content: expected array, received string`）になる。発売日が不明なら空文字ではなく null を送る
 - 旧方式（2026-12-18）：Redis `v2:site:releases` に保存し `/api/public/releases` で配る仕組み。
   EmDash 未設定時の保険として残してある。公開口のキャッシュは外さないこと
 

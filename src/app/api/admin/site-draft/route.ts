@@ -5,7 +5,7 @@ import { generateSiteDraft, checkSiteDraft } from "@/lib/site-article";
 import { isEmdashConfigured } from "@/lib/emdash";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 240;
 
 /**
  * 承認待ちの項目から、サイト（新作アイス情報）用の記事の下書きを作る。
@@ -27,8 +27,8 @@ export async function POST(request: NextRequest) {
     if (!item) {
       return NextResponse.json({ error: "対象が見つかりません（期限切れか処理済み）" }, { status: 404 });
     }
-    const draft = await generateSiteDraft(item);
-    const unverified = checkSiteDraft(draft, item.sourceExcerpt || "", item.publishedAt);
+    const { draft, notes } = await generateSiteDraft(item);
+    const unverified = [...notes, ...checkSiteDraft(draft, item.sourceExcerpt || "", item.publishedAt)];
     return NextResponse.json({ ok: true, draft, unverified, siteConfigured: isEmdashConfigured() });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });

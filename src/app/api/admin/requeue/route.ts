@@ -150,7 +150,7 @@ export async function POST(request: NextRequest) {
             `${label}。文面を確認・加筆してください（URLは入れないこと）。`,
             extraction.reason,
           ].filter(Boolean),
-          sourceExcerpt: sourceText.slice(0, 4000),
+          sourceExcerpt: sourceText.slice(0, 8000),
           createdAt: new Date().toISOString(),
           topicType: extraction.topic_type || "manual",
         };
@@ -194,7 +194,7 @@ export async function POST(request: NextRequest) {
             : `${noticeLabel}の記事です（新商品の告知ではありません）。文面は書き足してください（URLは入れないこと）。`,
           extraction.reason,
         ].filter(Boolean),
-        sourceExcerpt: sourceText.slice(0, 4000),
+        sourceExcerpt: sourceText.slice(0, 8000),
         createdAt: new Date().toISOString(),
         topicType: extraction.topic_type,
       };
@@ -276,7 +276,7 @@ export async function POST(request: NextRequest) {
         text: check.text,
         blocking: check.blocking,
         warnings: check.warnings,
-        sourceExcerpt: sourceText.slice(0, 4000),
+        sourceExcerpt: sourceText.slice(0, 8000),
         createdAt: new Date().toISOString(),
         topicType: ex.topic_type,
         siblings,

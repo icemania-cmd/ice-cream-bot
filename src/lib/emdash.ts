@@ -1,4 +1,4 @@
-import type { SiteDraft } from "./site-article";
+import { plainBody, type SiteDraft } from "./site-article";
 
 /**
  * conveniice.com（EmDash CMS）への書き込み。
@@ -85,22 +85,41 @@ export async function uploadImageBuffer(
 }
 
 /**
- * 本文（段落を空行で区切った文章）→ Portable Text（EmDash の本文の形式。ブロックの配列）。
+ * 本文 → Portable Text（EmDash の本文の形式。ブロックの配列）。
  * REST API は Markdown の文字列を受け付けない（400: expected array, received string）。
  * Markdown を変換してくれるのは MCP / CLI 側だけなので、ここで配列にして送る。
+ * 読む記法は「## 見出し」「- 箇条書き」「[文字](/サイト内のパス)」の3つと、空行区切りの段落だけ。
  */
 export function bodyToPortableText(body: string) {
-  return body
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((text, i) => ({
+  // 見出しと箇条書きは1行で1ブロック。それ以外は空行まで続けて1段落
+  const lines = body.replace(/^((?:##|-)\s+.*)$/gm, "\n\n$1\n\n").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  return lines.map((line, i) => {
+    const heading = /^##\s+/.test(line);
+    const bullet = /^-\s+/.test(line);
+    const text = line.replace(/^(##|-)\s+/, "");
+    const markDefs: { _type: "link"; _key: string; href: string }[] = [];
+    const children: { _type: "span"; _key: string; text: string; marks: string[] }[] = [];
+    const add = (t: string, marks: string[]) => {
+      if (t) children.push({ _type: "span", _key: `s${i}-${children.length}`, text: t, marks });
+    };
+    let at = 0;
+    for (const m of text.matchAll(/\[([^\]\n]+)\]\((\/[^)\s]+)\)/g)) {
+      add(text.slice(at, m.index), []);
+      const _key = `l${i}-${markDefs.length}`;
+      markDefs.push({ _type: "link", _key, href: m[2] });
+      add(m[1], [_key]);
+      at = m.index! + m[0].length;
+    }
+    add(text.slice(at), []);
+    return {
       _type: "block",
       _key: `b${i}`,
-      style: "normal",
-      markDefs: [],
-      children: [{ _type: "span", _key: `s${i}`, text, marks: [] }],
-    }));
+      style: heading ? "h2" : "normal",
+      ...(bullet ? { listItem: "bullet", level: 1 } : {}),
+      markDefs,
+      children,
+    };
+  });
 }
 
 function slugFor(draft: SiteDraft): string {
@@ -133,7 +152,7 @@ export async function publishRelease(
       ? await uploadImageFromUrl(opts.imageUrl, alt)
       : null;
 
-  const description = `${title}${draft.releaseDateText || draft.releaseDate ? `（${draft.releaseDateText || draft.releaseDate}発売）` : ""}の発売情報。${draft.body.replace(/\s+/g, " ").slice(0, 80)}`;
+  const description = `${title}${draft.releaseDateText || draft.releaseDate ? `（${draft.releaseDateText || draft.releaseDate}発売）` : ""}の発売情報。${plainBody(draft.body).replace(/\s+/g, " ").slice(0, 80)}`;
 
   const created = await api<{ item: { id: string; slug: string }; _rev?: string }>(`/content/${RELEASES_COLLECTION}`, {
     method: "POST",

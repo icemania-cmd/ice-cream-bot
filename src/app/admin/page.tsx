@@ -56,6 +56,8 @@ interface SiteDraft {
   salesArea: string;
   salesChannel: string;
   body: string;
+  /** 記事に使った過去のレビュー（承認時の突き合わせに使う。画面では直さない） */
+  refs?: { title: string; path: string; posted: string; text: string }[];
 }
 const SITE_KINDS = ["新商品", "期間限定", "再販・復刻", "リニューアル", "その他"];
 const SITE_ICE_TYPES = ["アイスクリーム", "アイスミルク", "ラクトアイス", "氷菓", "その他", "不明"];
@@ -1519,9 +1521,9 @@ function ReviewCard({
   const [siteDraftErr, setSiteDraftErr] = useState("");
   const [siteUnverified, setSiteUnverified] = useState<string[]>([]);
   const [siteConfigured, setSiteConfigured] = useState<boolean | null>(null);
-  const siteBodyLen = (siteDraft?.body || "").replace(/\s/g, "").length;
+  const siteBodyLen = (siteDraft?.body || "").replace(/\]\(\/[^)\s]+\)/g, "").replace(/^(##|-)\s+/gm, "").replace(/[\s[\]]/g, "").length;
   const siteDraftBad =
-    toSite && !!siteDraft && (siteBodyLen < 120 || siteBodyLen > 900 || !siteDraft.maker.trim() || !siteDraft.productName.trim());
+    toSite && !!siteDraft && (siteBodyLen < 120 || siteBodyLen > 2400 || !siteDraft.maker.trim() || !siteDraft.productName.trim());
   // サイトに載せるなら記事が必要（記事なしの旧方式は、EmDash未設定の保険としてサーバー側に残してある）
   const siteNeedsDraft = toSite && !siteDraft;
   async function makeSiteDraft() {
@@ -1739,7 +1741,7 @@ function ReviewCard({
                   disabled={siteDraftBusy || busy}
                   style={{ ...igModeBtn(true), minHeight: 44, padding: "10px 16px" }}
                 >
-                  {siteDraftBusy ? "記事を作っています…（10〜20秒）" : "サイト用の記事を作る"}
+                  {siteDraftBusy ? "記事を作っています…（30秒〜1分ほど）" : "サイト用の記事を作る"}
                 </button>
                 {siteDraftErr && <span style={{ color: C.danger, fontSize: 12.5 }}>❌ {siteDraftErr}</span>}
               </div>
@@ -1779,14 +1781,14 @@ function ReviewCard({
                   <label style={{ fontSize: 12.5, color: C.sub }}>販売店</label>
                   <input value={siteDraft.salesChannel} onChange={(e) => setDraftField("salesChannel", e.target.value)} style={siteInputStyle()} />
                 </div>
-                <div style={{ fontSize: 12.5, color: C.sub, marginTop: 10 }}>本文（300〜500字が目安。段落は空行で区切る）</div>
+                <div style={{ fontSize: 12.5, color: C.sub, marginTop: 10 }}>本文（700〜1,200字が目安）。段落は空行で区切る。「## 」で見出し、「- 」で箇条書き、[文字](/archives/…) で過去記事へのリンク</div>
                 <textarea
                   value={siteDraft.body}
                   onChange={(e) => setDraftField("body", e.target.value)}
-                  rows={10}
+                  rows={22}
                   style={{ ...siteInputStyle(), marginTop: 4, lineHeight: 1.7, resize: "vertical" }}
                 />
-                <div style={{ fontSize: 12, color: siteBodyLen < 120 || siteBodyLen > 900 ? C.danger : C.sub, marginTop: 4 }}>
+                <div style={{ fontSize: 12, color: siteBodyLen < 120 || siteBodyLen > 2400 ? C.danger : C.sub, marginTop: 4 }}>
                   {siteBodyLen} 字
                 </div>
                 {siteUnverified.length > 0 && (
@@ -1809,7 +1811,7 @@ function ReviewCard({
             )}
             {siteDraftBad && (
               <div style={{ fontSize: 12.5, color: C.danger, marginTop: 6 }}>
-                ⚠ メーカー・商品名を入れ、本文を120〜900字にしてください
+                ⚠ メーカー・商品名を入れ、本文を120〜2,400字にしてください
               </div>
             )}
           </div>

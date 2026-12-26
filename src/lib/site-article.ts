@@ -68,6 +68,7 @@ function buildPrompt(item: QueuedItem): string {
 - 「プレスリリース」「PR TIMES」「@Press」「発表によると」など、情報の出どころを示す言葉は使わない
 - メーカーの宣伝文句（「史上最高の」「贅沢な」など）は、原文で商品の特徴として説明されている範囲で、落ち着いた言い方に直す
 - 絵文字・顔文字・感嘆符の連打は使わない。URLは入れない
+- 発売日に年が書かれていなければ、配信日（${jstDate(item.publishedAt)}）にいちばん近い年にする
 
 【紹介文（body）の書き方】
 - 300〜500字。です・ます調。3〜4段落に分け、段落は空行で区切る
@@ -86,6 +87,48 @@ ${item.sourceExcerpt || "（原文なし。タイトルだけで分かる範囲�
 site_article ツールで結果を返してください。`;
 }
 
+/** ISO日時 → 日本時間の YYYY-MM-DD。読めなければ今日 */
+function jstDate(iso: string): string {
+  const t = Date.parse(iso);
+  return new Date((Number.isNaN(t) ? Date.now() : t) + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * 発売日の「年」を決め直す。発表文は「12月29日（火）」のように年を書かないことが多く、
+ * Claude が前の年を入れることがあった（2026-12-26）。年はモデルに任せず、次の順で決める。
+ *  1) 原文に「2026年12月29日」のように年つきで書かれていれば、その年
+ *  2) 曜日が書かれていれば、曜日が合う年のうち配信日にいちばん近い年
+ *  3) どちらも無ければ、配信日にいちばん近い年
+ * 原文に月日そのものが無いときは触らない（checkSiteDraft が警告を出す）。
+ */
+export function fixReleaseYear(date: string, sourceText: string, publishedAt: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return date;
+  const src = norm(sourceText || "");
+  const md = `0?${Number(m[2])}月0?${Number(m[3])}日`;
+  const withYear = [...src.matchAll(new RegExp(`(\\d{4})年${md}`, "g"))].map((x) => x[1]);
+  if (withYear.length > 0) return withYear.includes(m[1]) ? date : `${withYear[0]}-${m[2]}-${m[3]}`;
+  const hit = new RegExp(`(?<!\\d)${md}(?:[（(]([日月火水木金土]))?`).exec(src);
+  if (!hit) return date;
+
+  const base = Date.parse(`${jstDate(publishedAt)}T00:00:00Z`);
+  const baseYear = new Date(base).getUTCFullYear();
+  const all = [baseYear - 1, baseYear, baseYear + 1]
+    .map((y) => `${y}-${m[2]}-${m[3]}`)
+    .map((d) => ({ d, t: Date.parse(`${d}T00:00:00Z`) }))
+    .filter((c) => !Number.isNaN(c.t));
+  const sameDay = hit[1] ? all.filter((c) => "日月火水木金土"[new Date(c.t).getUTCDay()] === hit[1]) : [];
+  const pool = sameDay.length > 0 ? sameDay : all;
+  if (pool.length === 0) return date;
+  return pool.reduce((a, b) => (Math.abs(b.t - base) < Math.abs(a.t - base) ? b : a)).d;
+}
+
+/** 種類別が原文に書かれているか。「アイスクリーム」は一般名としても出るので「種類別」の記載も要る */
+function iceTypeInSource(iceType: string, sourceText: string): boolean {
+  const src = norm(sourceText);
+  return src.includes(iceType) && (iceType !== "アイスクリーム" || src.includes("種類別"));
+}
+
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const pick = <T extends readonly string[]>(v: unknown, list: T, fallback: T[number]): T[number] =>
   (list as readonly string[]).includes(str(v)) ? (str(v) as T[number]) : fallback;
@@ -102,16 +145,18 @@ export async function generateSiteDraft(item: QueuedItem): Promise<SiteDraft> {
   if (!toolUse) throw new Error("Claude が site_article ツールを返しませんでした");
   const raw = toolUse.input as Record<string, unknown>;
   const date = str(raw.release_date);
+  const releaseDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : /^\d{4}-\d{2}-\d{2}$/.test(item.releaseDate || "") ? item.releaseDate : "";
+  const iceType = pick(raw.ice_type, SITE_ICE_TYPES, "不明");
   return {
     maker: str(raw.maker) || item.maker || "",
     productName: str(raw.product_name) || item.productName || "",
-    releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : /^\d{4}-\d{2}-\d{2}$/.test(item.releaseDate || "") ? item.releaseDate : "",
+    releaseDate: fixReleaseYear(releaseDate, item.sourceExcerpt || "", item.publishedAt),
     releaseDateText: str(raw.release_date_text),
     kind: pick(raw.kind, SITE_KINDS, "新商品"),
     priceTax: str(raw.price_tax).replace(/[^\d]/g, ""),
     priceNote: str(raw.price_note),
     capacity: str(raw.capacity),
-    iceType: pick(raw.ice_type, SITE_ICE_TYPES, "不明"),
+    iceType: iceTypeInSource(iceType, item.sourceExcerpt || "") ? iceType : "不明",
     salesArea: str(raw.sales_area),
     salesChannel: str(raw.sales_channel),
     body: str(raw.body),
@@ -131,21 +176,25 @@ function norm(s: string): string {
  * 日付の「12月8日」は原文で「12月8日」「12/8」「2026年12月8日」のどれでもよいので、
  * 月・日の数字が原文に出ていればよしとする。
  */
-export function checkSiteDraft(draft: SiteDraft, sourceText: string): string[] {
+export function checkSiteDraft(draft: SiteDraft, sourceText: string, publishedAt?: string): string[] {
   const src = norm(sourceText || "");
   if (!src) return ["原文が無いため、数字の突き合わせができていません"];
   const out: string[] = [];
   const has = (s: string) => s && src.includes(norm(s));
 
   if (draft.priceTax && !has(draft.priceTax)) out.push(`価格「${draft.priceTax}円」が原文に見当たりません`);
-  const cap = draft.capacity.replace(/[^\d]/g, "");
-  if (cap && !has(cap)) out.push(`内容量「${draft.capacity}」の数字が原文に見当たりません`);
+  // 「1」だけだと原文のどこかに必ずあるので、単位つき（1本・110ml）で突き合わせる
+  const caps = norm(draft.capacity).match(/\d[\d.]*[^\d×xX*・／/（）()]*/g) || [];
+  if (caps.some((c) => !src.toLowerCase().includes(c.toLowerCase()))) out.push(`内容量「${draft.capacity}」が原文に見当たりません`);
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(draft.releaseDate);
   if (m) {
     const mo = String(Number(m[2]));
     const d = String(Number(m[3]));
     const ok = has(`${mo}月${d}日`) || has(`${mo}/${d}`) || has(`${m[2]}/${m[3]}`) || has(`${m[1]}-${m[2]}-${m[3]}`);
     if (!ok) out.push(`発売日「${mo}月${d}日」が原文に見当たりません`);
+    // 月日が合っていても、年の取り違えは別に見る（配信日が無い古い項目は今日を基準にする）
+    const right = fixReleaseYear(draft.releaseDate, sourceText, publishedAt || new Date().toISOString());
+    if (right !== draft.releaseDate) out.push(`発売日の年「${m[1]}年」が違うかもしれません（${right.slice(0, 4)}年では？）`);
   }
   // 本文中の「◯円」「◯ml」「◯g」「◯kcal」は全部原文に無いとおかしい
   const nums = new Set<string>();

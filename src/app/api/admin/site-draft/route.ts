@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "対象が見つかりません（期限切れか処理済み）" }, { status: 404 });
     }
     const draft = await generateSiteDraft(item);
-    const unverified = checkSiteDraft(draft, item.sourceExcerpt || "");
+    const unverified = checkSiteDraft(draft, item.sourceExcerpt || "", item.publishedAt);
     return NextResponse.json({ ok: true, draft, unverified, siteConfigured: isEmdashConfigured() });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });

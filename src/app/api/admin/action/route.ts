@@ -218,7 +218,7 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: blocking.join(" / ") }, { status: 400 });
         }
         // 原文に無い数字は、人が「それでも出す」と言うまで出さない（X投稿文と同じ扱い）
-        const unverified = checkSiteDraft(draft, item.sourceExcerpt || "");
+        const unverified = checkSiteDraft(draft, item.sourceExcerpt || "", item.publishedAt);
         if (unverified.length > 0 && body.confirmUnverified !== true) {
           await releaseClaim(guid);
           return NextResponse.json(
